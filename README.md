@@ -54,6 +54,17 @@ Enabling this plugin registers `hermes-teams:teams-cards` with Hermes. Agents ca
 | `download` | `chat_id`, `message_id`; optional `root_id` for a reply and `include_thread` for root/reply files. |
 | `upload` | `chat_id`, local `path`; optional `filename`, `caption`, and `root_id`. |
 
+`message_id` is required for every download, including `include_thread=true`;
+`path` is required only for uploads. Missing/invalid action fields return a safe
+validation error before constructing an adapter or contacting Teams.
+Downloads through this tool read **channel** messages, not personal DM or
+group-chat history. Incoming personal DM files use the attachment's pre-authorized
+download URL automatically; they do not require the channel Graph lookup. If a
+download/cache operation fails, the inbound event includes a safe attachment
+unavailable notice instead of an unexplained blank message. Resend the file if
+needed; renaming it or granting extra Graph permissions will not repair a local
+plugin/core API mismatch.
+
 An upload can succeed while its accompanying post fails. Inspect the returned result/file link before retrying. A local file path alone is not proof of delivery. Preserve `;messageid=<root-id>` when replying in an existing channel thread.
 
 To validate a card without contacting Teams, use the enabled plugin's CLI:
@@ -92,6 +103,14 @@ Hermes integration tests use the real core interfaces and installed SDK. Run the
 ```console
 python scripts/test_with_hermes.py --hermes-source /path/to/hermes-agent
 ```
+
+`tests/test_attachment_runtime.py` exercises the real public core helpers
+`ssrf_redirect_guard` and `read_httpx_body_with_limit`, the SSRF-safe HTTP client,
+and the media cache. Only the HTTP transport boundary is replaced. It uses a
+synthetic XLSX fixture and checks unsafe initial/redirect URLs, streaming size
+limits (including missing/lying Content-Length), safe failure propagation,
+channel hydration and action validation. These offline tests do not recover an
+original workbook or prove live Teams delivery after deployment.
 
 For managed installations, read `packages.venv.environment` from the active installation's `facts.json` and use its `bin/python`; do not assume an older generation is active. Keep additional test dependencies in a scratch directory and pass `--test-deps /absolute/scratch/test-deps` (Hermes core needs `ruamel.yaml`, not just PyYAML). Use `-o asyncio_default_fixture_loop_scope=function` when required by the installed pytest-asyncio. Never install test packages into the production environment.
 

@@ -53,12 +53,21 @@ async def post_tool(args, **kwargs):
 async def files_tool(args, **kwargs):
     adapter = None
     try:
+        action, chat_id = args.get("action"), args.get("chat_id")
+        if action not in ("download", "upload"):
+            return json.dumps({"success": False, "error": "action must be download or upload"})
+        if not isinstance(chat_id, str) or not chat_id.strip():
+            return json.dumps({"success": False, "error": "chat_id must be a non-empty string"})
+        required = "message_id" if action == "download" else "path"
+        if not isinstance(args.get(required), str) or not args[required].strip():
+            return json.dumps({"success": False, "error": f"{required} is required for {action} and must be a non-empty string"})
+        if args.get("root_id") is not None and (not isinstance(args["root_id"], str) or not args["root_id"].strip()):
+            return json.dumps({"success": False, "error": "root_id must be a non-empty string when supplied"})
+        include_thread = args.get("include_thread", False)
+        if action == "download" and not isinstance(include_thread, bool):
+            return json.dumps({"success": False, "error": "include_thread must be a boolean"})
         adapter = standalone_adapter()
-        action, chat_id = args.get("action"), args["chat_id"]
         if action == "download":
-            include_thread = args.get("include_thread", False)
-            if not isinstance(include_thread, bool):
-                return json.dumps({"success": False, "error": "include_thread must be a boolean"})
             files = await adapter.download_message_files(chat_id, args["message_id"],
                 root_id=args.get("root_id"), include_thread=include_thread)
             return json.dumps({"success": True, "files": files})
@@ -100,12 +109,14 @@ def register_tools(ctx):
     ctx.register_tool(name="teams_files", toolset="hermes_teams", is_async=True,
         handler=files_tool, check_fn=configured,
         description="Download files from channel messages/threads or upload a file and post its link.",
-        schema={"name": "teams_files", "description": "Download files attached to a Teams channel message or thread, or upload a generated local file into channel SharePoint storage and post a file card. Requires Graph file/message permissions. Use root_id for a channel reply.",
+        schema={"name": "teams_files", "description": "Download files attached to a Teams channel message or thread (message_id required), or upload a generated local file (path required). Channel operations require Graph file/message permissions. Download does not read personal DM or group-chat history: personal DM attachments are cached automatically on receipt. Use root_id for a channel reply.",
                 "parameters": {"type": "object", "properties": {
                     "action": {"type": "string", "enum": ["download", "upload"]},
-                    "chat_id": {"type": "string"}, "message_id": {"type": "string"},
+                    "chat_id": {"type": "string"},
+                    "message_id": {"type": "string", "description": "Required for download, including include_thread=true: the triggering channel message ID."},
                     "root_id": {"type": "string"}, "include_thread": {"type": "boolean"},
-                    "path": {"type": "string"}, "filename": {"type": "string"}, "caption": {"type": "string"},
+                    "path": {"type": "string", "description": "Required for upload: the generated local file path."},
+                    "filename": {"type": "string"}, "caption": {"type": "string"},
                 }, "required": ["action", "chat_id"]}})
     ctx.register_cli_command("teams-post", "Post a structured Teams card from JSON", _setup_cli, _run_cli)
 
