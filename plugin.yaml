@@ -2,6 +2,9 @@ name: hermes-teams
 label: Hermes Teams
 kind: platform
 version: 0.1.1
+provides_tools:
+  - teams_files
+  - teams_post
 description: >-
   External Microsoft Teams adapter for Hermes, with channel file transfers,
   streaming, reactions, and structured Adaptive Card posts.
