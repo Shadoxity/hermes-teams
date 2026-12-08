@@ -746,6 +746,13 @@ try:
     gate = gate_manifest(bundled[0], {"platforms/teams", "teams-platform"}, {"hermes-teams"})
     assert gate.action == "placeholder" and gate.error == "disabled via config", repr(gate)
     discover_plugins(force=True)
+    # CLI/TUI sessions need the client tools even before a gateway resolves the platform.
+    for tool_name in ("teams_post", "teams_files"):
+        assert tool_registry.get_entry(tool_name) is not None, tool_name
+        assert tool_registry.get_toolset_for_tool(tool_name) == "hermes_teams"
+        schema = tool_registry.get_schema(tool_name)
+        assert schema.get("function", schema)["name"] == tool_name
+    assert "teams-post" in get_plugin_manager()._cli_commands
     entry = platform_registry.get("teams")
     assert entry is not None, "Teams platform was not registered"
     assert entry.plugin_name == "hermes-teams", repr(entry.plugin_name)
@@ -753,12 +760,6 @@ try:
     assert Path(__import__(value.__class__.__module__, fromlist=["x"]).__file__).resolve().is_relative_to(Path(os.environ["PLUGIN_EXPECTED_ROOT"]).resolve())
     assert list(platform_registry.registered_names()).count("teams") == 1
     assert hasattr(value, "download_message_files") and hasattr(value, "send_rich_post")
-    for tool_name in ("teams_post", "teams_files"):
-        assert tool_registry.get_entry(tool_name) is not None, tool_name
-        assert tool_registry.get_toolset_for_tool(tool_name) == "hermes_teams"
-        schema = tool_registry.get_schema(tool_name)
-        assert schema.get("function", schema)["name"] == tool_name
-    assert "teams-post" in get_plugin_manager()._cli_commands
     from tools.skills_tool import skills_list, skill_view
     skill_name = "hermes-teams:teams-cards"
     skill_root = Path(os.environ["PLUGIN_EXPECTED_ROOT"]).resolve() / "skills" / "teams-cards"

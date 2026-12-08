@@ -23,7 +23,13 @@ from hermes_teams import adapter as adapter_module
 from gateway.platforms.base import SendResult
 from gateway.session_context import set_session_vars, clear_session_vars
 from tools import approval
-from tools.approval_gateway_wait import _await_gateway_decision
+
+try:
+    from approval.gateway_wait import _await_gateway_decision
+except ModuleNotFoundError as exc:
+    if exc.name not in {"approval", "approval.gateway_wait"}:
+        raise
+    from tools.approval_gateway_wait import _await_gateway_decision
 
 
 @pytest.fixture
