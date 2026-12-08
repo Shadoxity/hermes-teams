@@ -25,7 +25,7 @@ An external Teams integration providing channel file transfers, edited replies, 
 
 ### Channel file uploads
 
-1. Resolve the channel's actual `filesFolder` and use the returned drive/folder identifiers. Do not hard-code a general documents folder; private/shared channels can have different storage locations.
+1. Resolve the channel's actual file location using Teams `filesFolder` or a verified, profile-configured SharePoint drive and folder item pair. The pair lets a `Sites.Selected` deployment go directly to the drive item API. Private/shared channels can have separate storage locations.
 2. Upload bytes using a plugin-local Graph helper, using upload sessions when appropriate. Preserve the requested filename, enforce bounds, and choose a non-destructive collision policy such as renaming.
 3. Post the resulting authenticated file link or file card through the existing bot into the original channel/thread. Return a useful delivery result and message ID.
 4. Preserve inherited channel permissions. Do not create organization-wide or public sharing links automatically.

@@ -120,7 +120,7 @@ Run the isolated compatibility checks in step 5 against the installed result bef
 
 ## 4. Provision or verify Microsoft resources
 
-Follow [NEW_BOT.md](NEW_BOT.md) using the agreed tenant and identity. Keep Entra client ID, Entra object ID, Teams manifest ID, and catalog ID distinct. The complete tested setup uses one bot/Graph identity, explicitly approved application `Sites.ReadWrite.All`, and installed-team `ChannelMessage.Read.Group`. Obtain actual administrator consent and verify the result. Selected-site access is an advanced deployment requiring additional channel-folder discovery authorization; the current package builder does not complete that setup. If the operator selects restricted access, resolve and verify that route before activating file features rather than silently broadening permissions.
+Follow [NEW_BOT.md](NEW_BOT.md) using the agreed tenant and identity. Keep Entra client ID, Entra object ID, Teams manifest ID, and catalog ID distinct. Tenant-wide file access uses explicitly approved application `Sites.ReadWrite.All`. For selected sites, obtain admin consent for `Sites.Selected`, grant `write` on the intended SharePoint site, and configure verified `drive_id` and `folder_item_id` values in the profile's `file_targets`. For channel-message lookup, verify installed-team `ChannelMessage.Read.Group` consent independently. [Selected-site setup](INSTALL.md#configure-selected-site-access)
 
 Store these profile-scoped secrets/settings:
 
@@ -165,6 +165,6 @@ Capture only minimal private evidence: test timestamps, message IDs, sizes/hashe
 
 An incoming HTTP receipt followed by 401 points to authentication. SDK dispatch followed by a mention-required drop points to mention identity. No receipt requires investigating Teams delivery, Azure channel diagnostics, endpoint routing, and edge filtering. Resource logs are not retroactive; enable approved diagnostics before a fresh reproduction. Do not disable authentication or broaden Graph permissions to fix a transport failure.
 
-Keep `file_targets` mappings profile-owned; use the real team group GUID and channel ID. The plugin can learn them from an authorized incoming activity, or an operator can supply verified values. A `19:...` conversation ID is not a Graph team GUID.
+Keep `file_targets` mappings profile-owned and use the real team group GUID and channel ID. The plugin can learn the team and channel IDs from an authorized incoming activity, or an operator can supply verified values. For direct folder access, the operator supplies both SharePoint IDs alongside that channel's mapping.
 
 Hand over the installed plugin/Hermes versions, selected profile and identity, verified permissions, completed tests, outstanding limitations, secret-rotation responsibility, and private rollback location. For rollback, restore the selected profile's former configuration/identity and reload its existing service; preserve unrelated profiles, uploaded files, and messages. Removing a plugin does not revoke cloud permissions.

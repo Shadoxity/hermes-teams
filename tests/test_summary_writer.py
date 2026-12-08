@@ -6,6 +6,7 @@ from pathlib import Path
 import sys
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
@@ -27,8 +28,12 @@ def summary_module(monkeypatch):
     shared.get_scoped_secret = lambda key, default=None: scope.get().get(key, default)
     for name, module in (("gateway.config", config), ("agent.i18n", i18n), ("gateway.platforms._shared", shared)):
         monkeypatch.setitem(sys.modules, name, module)
-    spec = importlib.util.spec_from_file_location("summary_writer_under_test", Path(__file__).parents[1] / "summary_writer.py")
+    monkeypatch.setitem(sys.modules, "tools.microsoft_graph_auth", None)
+    monkeypatch.setitem(sys.modules, "tools.microsoft_graph_client", None)
+    spec = importlib.util.spec_from_file_location(
+        "hermes_teams.summary_writer_under_test", Path(__file__).parents[1] / "summary_writer.py")
     module = importlib.util.module_from_spec(spec)
+    monkeypatch.setitem(sys.modules, spec.name, module)
     spec.loader.exec_module(module)
     module.test_scope = scope
     return module
@@ -137,66 +142,71 @@ async def test_webhook_transport_errors_are_redacted(summary_module, error_type)
         await writer.write_summary(PAYLOAD, {"incoming_webhook_url": WEBHOOK})
 
 
-@pytest.fixture
-def graph_factories(summary_module, monkeypatch):
-    auth = ModuleType("tools.microsoft_graph_auth")
-    clients = ModuleType("tools.microsoft_graph_client")
-    seen = {}
-
-    class Credentials:
-        @classmethod
-        def from_env(cls, environ=None):
-            assert environ is not None, "Process-global credential lookup must not be used"
-            seen["credentials"] = dict(environ)
-            if not all(environ.get(key) for key in ("MSGRAPH_TENANT_ID", "MSGRAPH_CLIENT_ID", "MSGRAPH_CLIENT_SECRET")):
-                raise ValueError("Missing Microsoft Graph configuration")
-            return SimpleNamespace(**environ)
-
-    auth.GraphCredentials = Credentials
-    auth.MicrosoftGraphTokenProvider = lambda credentials, **kwargs: SimpleNamespace(credentials=credentials, **kwargs)
-    clients.MicrosoftGraphClient = lambda provider, **kwargs: SimpleNamespace(token_provider=provider, **kwargs)
-    monkeypatch.setitem(sys.modules, "tools.microsoft_graph_auth", auth)
-    monkeypatch.setitem(sys.modules, "tools.microsoft_graph_client", clients)
-    return seen
-
-
-def test_graph_credentials_scope_and_authority_never_borrow_other_profile(summary_module, graph_factories, monkeypatch):
-    scoped = {key: "scoped-" + key for key in summary_module._GRAPH_ENV_KEYS}
+@pytest.mark.asyncio
+async def test_graph_delivery_uses_scoped_credentials_without_hermes_helpers(summary_module, monkeypatch):
+    scoped = {
+        "MSGRAPH_TENANT_ID": "scoped-tenant",
+        "MSGRAPH_CLIENT_ID": "scoped-client",
+        "MSGRAPH_CLIENT_SECRET": "scoped-secret",
+        "MSGRAPH_SCOPE": "https://graph.microsoft.com/.default",
+        "MSGRAPH_AUTHORITY_URL": "https://login.windows.net",
+    }
     for key in scoped:
         monkeypatch.setenv(key, "wrong-global-" + key)
     summary_module.test_scope.set(scoped)
-    transport = httpx.MockTransport(lambda request: httpx.Response(200))
-    client = summary_module.TeamsSummaryWriter(transport=transport)._build_graph_client({})
-    assert graph_factories["credentials"] == scoped
-    assert client.token_provider.transport is transport and client.transport is transport
+    calls = []
+
+    def respond(request):
+        calls.append(request)
+        assert request.method == "POST"
+        if request.url.host == "login.windows.net":
+            assert request.url.path == "/scoped-tenant/oauth2/v2.0/token"
+            assert parse_qs(request.content.decode("utf-8")) == {
+                "client_id": ["scoped-client"],
+                "client_secret": ["scoped-secret"],
+                "scope": ["https://graph.microsoft.com/.default"],
+                "grant_type": ["client_credentials"],
+            }
+            return httpx.Response(200, json={"access_token": "scoped-token", "expires_in": 3600})
+        assert request.url.host == "graph.microsoft.com"
+        assert request.url.raw_path == b"/v1.0/teams/team/channels/channel%3Awith%40id/messages"
+        assert request.headers["Authorization"] == "Bearer scoped-token"
+        body = json.loads(request.content)["body"]
+        assert body["contentType"] == "html"
+        assert "&lt;script&gt;" in body["content"] and "A&amp;B" in body["content"]
+        return httpx.Response(201, json={"id": "message", "webUrl": "https://teams.microsoft.com/message"})
+
+    writer = summary_module.TeamsSummaryWriter(transport=httpx.MockTransport(respond))
+    result = await writer.write_summary(SimpleNamespace(title="<script>", summary="A&B"),
+                                        {"team_id": "team", "channel_id": "channel:with@id"})
+    assert len(calls) == 2
+    assert result["message_id"] == "message" and result["target_type"] == "channel"
+    assert result["web_url"] == "https://teams.microsoft.com/message"
 
 
-def test_missing_scoped_graph_secret_does_not_mix_in_global_secret(summary_module, graph_factories, monkeypatch):
+@pytest.mark.asyncio
+async def test_missing_scoped_graph_secret_does_not_mix_in_global_secret(summary_module, monkeypatch):
     monkeypatch.setenv("MSGRAPH_CLIENT_SECRET", "OTHER-PROFILE-SECRET")
     summary_module.test_scope.set({"MSGRAPH_TENANT_ID": "tenant", "MSGRAPH_CLIENT_ID": "app"})
+
+    def unexpected_request(request):
+        pytest.fail(f"Missing profile credentials reached {request.url.host}")
+
+    writer = summary_module.TeamsSummaryWriter(transport=httpx.MockTransport(unexpected_request))
     with pytest.raises(ValueError, match="Missing Microsoft Graph configuration"):
-        summary_module.TeamsSummaryWriter()._build_graph_client({})
-    assert graph_factories["credentials"]["MSGRAPH_CLIENT_SECRET"] == ""
+        await writer.write_summary(PAYLOAD, {"chat_id": "chat"})
 
 
 @pytest.mark.asyncio
-async def test_explicit_access_token_interface_still_works(summary_module, graph_factories):
-    client = summary_module.TeamsSummaryWriter()._build_graph_client({"access_token": " explicit-token "})
-    assert await client.token_provider.get_access_token() == "explicit-token"
-    assert "credentials" not in graph_factories
+async def test_explicit_access_token_interface_still_works(summary_module):
+    def respond(request):
+        assert str(request.url) == "https://graph.microsoft.com/v1.0/chats/chat/messages"
+        assert request.headers["Authorization"] == "Bearer explicit-token"
+        return httpx.Response(201, json={"id": "message"})
 
-
-@pytest.mark.asyncio
-async def test_graph_delivery_retains_message_evidence_and_escaped_html(summary_module):
-    graph = SimpleNamespace(post_json=AsyncMock(return_value={"id": "message", "webUrl": "https://teams.microsoft.com/message"}))
-    writer = summary_module.TeamsSummaryWriter(graph_client=graph)
-    result = await writer.write_summary(SimpleNamespace(title="<script>", summary="A&B"),
-                                        {"delivery_mode": "graph", "team_id": "team", "channel_id": "channel:with@id"})
-    args, kwargs = graph.post_json.await_args
-    assert args == ("/teams/team/channels/channel%3Awith%40id/messages",)
-    assert "&lt;script&gt;" in kwargs["json_body"]["body"]["content"]
-    assert "A&amp;B" in kwargs["json_body"]["body"]["content"]
-    assert result["message_id"] == "message" and result["target_type"] == "channel"
+    writer = summary_module.TeamsSummaryWriter(transport=httpx.MockTransport(respond))
+    result = await writer.write_summary(PAYLOAD, {"chat_id": "chat", "access_token": " explicit-token "})
+    assert result["message_id"] == "message" and result["target_type"] == "chat"
 
 
 @pytest.mark.asyncio

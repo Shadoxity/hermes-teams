@@ -99,9 +99,9 @@ Choose and record one file-access model with the tenant administrator:
 | File-access model | Configuration and scope |
 | --- | --- |
 | **Tenant-wide files** | Microsoft Graph application **`Sites.ReadWrite.All`** with tenant-admin consent. Allows document/list-item operations across the tenant's site collections, including sites unrelated to installed teams. Installing/uninstalling the Teams app does not narrow/revoke this grant. No per-site grant is required under this model. |
-| Selected sites: advanced | Application **`Sites.Selected`** with Entra consent and explicit read/write grants for each required site, plus separate channel-folder discovery authorization. The generated package does not complete this restricted setup. Separate private/shared channel sites need their own grants. |
+| **Selected sites** | Microsoft Graph application **`Sites.Selected`** with Entra admin consent, an explicit `write` grant for each intended SharePoint site, and a verified `drive_id` and `folder_item_id` in each channel's `file_targets` mapping. The grant covers the site collection, including any channels sharing it. |
 
-The tested complete recipe uses the same bot/Graph identity with explicitly approved `Sites.ReadWrite.All` and installed-team message-read RSC. The client always calls `filesFolder`, whose application permission table lists `File.Read.Group` as an alternative but does not list `Sites.Selected`. A selected-site grant or explicit channel mapping therefore does not by itself complete the discovery path. Resolve and verify that advanced setup before activation. See [NEW_BOT.md](NEW_BOT.md#identity-and-permission-choices).
+Use the explicit drive and folder mapping with `Sites.Selected`. It reads the folder directly through SharePoint's Graph drive APIs and skips Teams `filesFolder` discovery. Microsoft's application permissions for `filesFolder` do not include `Sites.Selected`. Existing mappings with team and channel IDs continue to use `filesFolder`. [Selected permissions](https://learn.microsoft.com/en-us/graph/permissions-selected-overview), [filesFolder permissions](https://learn.microsoft.com/en-us/graph/api/channel-get-filesfolder?view=graph-rest-1.0)
 
 `Sites.FullControl.All` is not required for file-data operations. Do not grant permission-administration roles to the runtime bot. [Microsoft permission definitions](https://learn.microsoft.com/en-us/graph/permissions-reference#sitesreadwriteall)
 
@@ -111,12 +111,12 @@ Channel-message access and bot delivery remain separate from that file-data choi
 | --- | --- |
 | Read the designated team's channel messages/replies | Resource-specific `ChannelMessage.Read.Group`, declared/consented for the Teams app in that team, where supported. Avoid a tenant-wide message-read grant as a default. |
 | Read/write SharePoint files | Use the chosen broad-file or restricted model above; verify actual consent and a byte-hash round trip. |
-| Resolve the channel's `filesFolder` | Verify this endpoint under the chosen resource-scoped model. Its published permission table and the tenant's actual grants must be checked; a SharePoint site grant must not be assumed to cover every Teams discovery endpoint. |
+| Locate channel storage | Use the configured drive and folder item IDs for selected sites. Automatic Teams `filesFolder` lookup needs its own supported permissions. |
 | Post bot messages and cards | Use the existing Teams bot transport. Ordinary application-only Graph posting is not enabled by adding `Teamwork.Migrate.All`; that permission is for migration. |
 
 For selected permissions, use a separate administrative identity to assign the site grants and test denial on an ungranted site. That denial expectation does not apply to the deliberately broad `Sites.ReadWrite.All` deployment. In both models, retain existing file access controls and avoid creating organization-wide or public sharing links.
 
-Private/shared channel sites are separate from the parent team site. For selected access, grant each intended site explicitly. Install/add the Teams app in the relevant host team/channel and validate channel membership boundaries for either permission model. The plugin obtains the current file-folder location instead of assuming a `General` folder. The new package uses manifest 1.25 and `supportsChannelFeatures: "tier1"`; each channel type still requires live acceptance, and foreign-hosted shared-channel sites are outside the single configured tenant's grant.
+Private/shared channel sites are separate from the parent team site. For selected access, grant each intended site explicitly. Install/add the Teams app in the relevant host team/channel and validate channel membership boundaries for either permission model. The package uses manifest 1.25 and `supportsChannelFeatures: "tier1"`. Validate each required channel type in the target tenant. A shared channel hosted by another tenant is outside the configured tenant's site grant.
 
 References: [Teams file scopes](https://learn.microsoft.com/en-us/microsoftteams/platform/bots/how-to/bots-filesv4), [channel message permissions](https://learn.microsoft.com/en-us/graph/api/channel-list-messages?view=graph-rest-1.0), [selected SharePoint permissions](https://learn.microsoft.com/en-us/graph/permissions-selected-overview), [filesFolder permissions](https://learn.microsoft.com/en-us/graph/api/channel-get-filesfolder?view=graph-rest-1.0), [channel app/storage boundaries](https://learn.microsoft.com/en-us/microsoftteams/platform/build-apps-for-shared-private-channels).
 
@@ -139,6 +139,9 @@ platforms:
         "19:CHANNEL-ID@thread.tacv2":
           team_id: "00000000-0000-0000-0000-000000000000"
           channel_id: "19:CHANNEL-ID@thread.tacv2"
+          # Set both fields for direct folder access with Sites.Selected.
+          # drive_id: "<Graph document-library drive ID>"
+          # folder_item_id: "<Graph channel folder driveItem ID>"
       reactions: true
       stream_edit_interval: 1.0
 ```
@@ -146,6 +149,13 @@ platforms:
 Replace every placeholder. `team_id` is the team's Entra/Microsoft 365 group GUID; `channel_id` is the Graph channel ID. The mapping key is the bot conversation ID without `;messageid=...`. Do not fabricate a GUID from a Teams thread ID. Preserve the full thread suffix on actual message destinations so replies stay in the original thread.
 
 For standalone posts, retain the profile's correct `service_url` if it differs from the default connector region. Only allowed Microsoft Teams connector service URLs are accepted.
+
+### Configure selected-site access
+
+1. Resolve the intended channel's actual folder using an administrative identity that can call `GET /teams/{team-id}/channels/{channel-id}/filesFolder`. Use the returned `parentReference.driveId` and `id` for `drive_id` and `folder_item_id`. Use the site's SharePoint URL to resolve the Graph site ID if needed. [Channel folder lookup](https://learn.microsoft.com/en-us/graph/api/channel-get-filesfolder?view=graph-rest-1.0), [site lookup by path](https://learn.microsoft.com/en-us/graph/api/site-getbypath?view=graph-rest-1.0)
+2. In Entra, add Microsoft Graph **application** permission `Sites.Selected` to the profile's actual Graph application and grant admin consent. Use the configured `MSGRAPH_*` application when present, or the Teams application when those settings are absent. [Selected permissions](https://learn.microsoft.com/en-us/graph/permissions-selected-overview)
+3. With a separate administrator identity that has `Sites.FullControl.All`, call `POST /sites/{site-id}/permissions` with `roles: ["write"]` and `grantedToIdentities: [{"application": {"id": "<Graph application client ID>"}}]`. A delegated administrator also needs membership of the target site. [Create a site permission](https://learn.microsoft.com/en-us/graph/api/site-post-permissions?view=graph-rest-1.0)
+4. Set both folder IDs in the target profile's `file_targets`, reload its gateway, and verify an upload and the resulting card in the intended channel. Use a fresh app token after consent. Graph channel-message lookup for downloading message attachments also needs the separately consented message-read permission described above.
 
 ## Enable edited streaming for Teams
 

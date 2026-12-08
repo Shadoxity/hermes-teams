@@ -4,10 +4,12 @@ import sys
 from types import ModuleType, SimpleNamespace
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from hermes_teams import files as files_module
-from hermes_teams.graph_files import GraphFileError
+from hermes_teams import runtime
+from hermes_teams.graph_files import GraphFileClient, GraphFileError
 
 
 TEAM = "11111111-2222-3333-4444-555555555555"
@@ -188,6 +190,61 @@ async def test_file_upload_posts_link_in_original_thread(adapter):
     chat, payload = adapter._post_activity.await_args.args
     assert chat == THREAD
     assert payload["attachments"][0]["contentType"] == "application/vnd.microsoft.card.adaptive"
+    assert payload["attachments"][0]["content"]["actions"][0]["url"] == FILE_URL
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("folder_id", ["folder-item-id", None])
+async def test_explicit_sharepoint_folder_upload_survives_inbound_route(adapter, tmp_path, monkeypatch, folder_id):
+    team_id = "a" + TEAM[1:]
+    route = {"team_id": team_id, "channel_id": CHANNEL, "drive_id": "drive-id"}
+    if folder_id:
+        route["folder_item_id"] = folder_id
+    adapter._extra = {"file_targets": {CHANNEL: route.copy()}}
+    adapter._tenant_id, adapter._client_id, adapter._client_secret = "tenant", "client", "secret"
+    monkeypatch.setattr(runtime, "profile_home", lambda: tmp_path)
+    adapter._init_teams_files()
+    incoming = activity([])
+    incoming.channel_data["team"]["aadGroupId"] = team_id.upper()
+    adapter._remember_file_context(incoming)
+    assert "drive_id" not in adapter._targets_file.read_text()
+    monkeypatch.setattr(adapter, "_file_client", files_module.TeamsFilesMixin._file_client.__get__(adapter))
+    shared = ModuleType("gateway.platforms._shared")
+    shared.get_scoped_secret = lambda name, default: default
+    monkeypatch.setitem(sys.modules, "gateway.platforms._shared", shared)
+
+    path = tmp_path / "file.txt"
+    path.write_bytes(b"small verification file")
+    requests = []
+
+    def graph_request(request):
+        requests.append((request.method, request.url.path))
+        if request.method == "GET":
+            return httpx.Response(200, json={"id": folder_id, "folder": {}})
+        assert request.content == path.read_bytes()
+        return httpx.Response(201, json={"id": "new-file", "name": "file.txt", "webUrl": FILE_URL})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(graph_request)) as graph_http:
+        def graph_from_profile(scoped_getter, *, teams_credentials, **kwargs):
+            token_provider = SimpleNamespace(get_access_token=AsyncMock(return_value="graph-token"))
+            return GraphFileClient(token_provider, graph_client=graph_http, **kwargs)
+
+        monkeypatch.setattr(GraphFileClient, "from_profile", graph_from_profile)
+        result = await adapter.send_document(CHANNEL, path)
+
+    assert adapter._extra["file_targets"][CHANNEL] == route
+    if folder_id is None:
+        assert not result.success and "both drive_id and folder_item_id" in result.error
+        assert requests == []
+        adapter._post_activity.assert_not_awaited()
+        return
+    assert result.success and result.message_id == "posted"
+    assert requests == [
+        ("GET", "/v1.0/drives/drive-id/items/folder-item-id"),
+        ("PUT", "/v1.0/drives/drive-id/items/folder-item-id:/file.txt:/content"),
+    ]
+    chat_id, payload = adapter._post_activity.await_args.args
+    assert chat_id == CHANNEL
     assert payload["attachments"][0]["content"]["actions"][0]["url"] == FILE_URL
 
 

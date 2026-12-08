@@ -1,20 +1,13 @@
 """Offline behavioral tests; no Microsoft tenant, credentials or live writes."""
 
-import importlib.util
 import json
 import sys
-import types
-from pathlib import Path
+from urllib.parse import parse_qs
 
 import httpx
 import pytest
 
-# Load this file independently of the adapter/Teams SDK and mutable package name.
-MODULE_PATH = Path(__file__).parents[1] / "graph_files.py"
-spec = importlib.util.spec_from_file_location("hermes_teams_graph_files_tested", MODULE_PATH)
-gf = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = gf
-spec.loader.exec_module(gf)
+from hermes_teams import graph_files as gf
 
 TEAM, CHANNEL = "team-id", "19:channel@thread.tacv2"
 SITE = "https://contoso.sharepoint.com/sites/Example"
@@ -420,20 +413,62 @@ async def test_empty_file_is_a_real_upload_and_missing_local_file_never_calls_gr
     assert len(h.requests) == 2
 
 
-def test_profile_factory_uses_scoped_values_and_never_mixes_partial_identities(monkeypatch):
-    module = types.ModuleType("tools.microsoft_graph_auth")
-    module.GraphCredentials = lambda *values: values
-    module.MicrosoftGraphTokenProvider = lambda credentials: credentials
-    monkeypatch.setitem(sys.modules, "tools.microsoft_graph_auth", module)
+@pytest.mark.asyncio
+async def test_profile_factory_authenticates_and_uploads_without_hermes_graph_helper(monkeypatch, tmp_path):
+    monkeypatch.setitem(sys.modules, "tools.microsoft_graph_auth", None)
     monkeypatch.setenv("MSGRAPH_CLIENT_SECRET", "wrong-global-secret")
     scoped = {"MSGRAPH_TENANT_ID": "tenant-a", "MSGRAPH_CLIENT_ID": "client-a", "MSGRAPH_CLIENT_SECRET": "secret-a"}
-    service = gf.GraphFileClient.from_profile(lambda name, default: scoped.get(name, default), teams_credentials=("t", "c", "s"))
-    assert service._token_provider == ("tenant-a", "client-a", "secret-a")
-    other = gf.GraphFileClient.from_profile(lambda name, default: default, teams_credentials=("t2", "c2", "s2"))
-    assert other._token_provider == ("t2", "c2", "s2")
+    bot_credentials = ("tenant-b", "client-b", "secret-b")
+    path = tmp_path / "report.docx"
+    path.write_bytes(b"data")
+    grants = []
+    graph_requests = []
+
+    def respond(request):
+        if request.url.host == "login.microsoftonline.com":
+            assert request.method == "POST"
+            assert "Authorization" not in request.headers
+            form = parse_qs(request.content.decode("utf-8"))
+            assert form["grant_type"] == ["client_credentials"]
+            assert form["scope"] == ["https://graph.microsoft.com/.default"]
+            tenant_id = request.url.path.split("/")[1]
+            assert request.url.path == f"/{tenant_id}/oauth2/v2.0/token"
+            grants.append((tenant_id, form["client_id"][0], form["client_secret"][0]))
+            return httpx.Response(200, json={"access_token": f"token-{tenant_id}-{len(grants)}", "expires_in": 3600})
+        assert request.url.host == "graph.microsoft.com"
+        authorization = request.headers["Authorization"]
+        graph_requests.append((request.method, authorization))
+        if request.method == "GET":
+            assert request.url.path.endswith("/filesFolder")
+            if authorization == "Bearer token-tenant-a-1":
+                return httpx.Response(401, headers={"Retry-After": "0"})
+            return httpx.Response(200, json=FOLDER)
+        assert request.method == "PUT" and request.content == b"data"
+        assert request.url.path.endswith("/drives/drive/items/folder:/report.docx:/content")
+        return httpx.Response(201, json=ITEM)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as graph:
+        service = gf.GraphFileClient.from_profile(scoped.get, teams_credentials=bot_credentials, graph_client=graph)
+        other = gf.GraphFileClient.from_profile(lambda name, default: default, teams_credentials=bot_credentials,
+                                                graph_client=graph)
+
+        assert (await service.upload_channel_file(TEAM, CHANNEL, path))["id"] == "item"
+        assert (await other.get_channel_folder(TEAM, CHANNEL))["id"] == "folder"
+
+    assert grants == [("tenant-a", "client-a", "secret-a")] * 2 + [bot_credentials]
+    assert graph_requests == [
+        ("GET", "Bearer token-tenant-a-1"),
+        ("GET", "Bearer token-tenant-a-2"),
+        ("PUT", "Bearer token-tenant-a-2"),
+        ("GET", "Bearer token-tenant-b-3"),
+    ]
+
+
+def test_profile_factory_does_not_mix_partial_graph_credentials(monkeypatch):
+    monkeypatch.setenv("MSGRAPH_CLIENT_SECRET", "wrong-global-secret")
     with pytest.raises(gf.GraphFileError, match="incomplete MSGRAPH"):
-        gf.GraphFileClient.from_profile(lambda name, default: "partial" if name == "MSGRAPH_CLIENT_ID" else default,
-                                       teams_credentials=("t", "c", "s"))
+        gf.GraphFileClient.from_profile({"MSGRAPH_CLIENT_ID": "partial"}.get,
+                                        teams_credentials=("tenant", "bot", "bot-secret"))
 
 
 def test_filename_sanitization_cannot_turn_a_filename_into_a_graph_path():

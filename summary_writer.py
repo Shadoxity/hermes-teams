@@ -15,6 +15,9 @@ from gateway.platforms._shared import get_scoped_secret as _get_scoped_secret
 
 import httpx
 
+from .graph_auth import GraphConfigError, GraphCredentials, MicrosoftGraphTokenProvider
+from .graph_files import GraphFileClient
+
 
 def _parse_bool(value: Any, *, default: bool = False) -> bool:
     if isinstance(value, bool):
@@ -35,8 +38,6 @@ _LIST_SECTIONS = (("platform.teams.summary.key_decisions", "key_decisions"),
 # Profile-scoped fallbacks only: destinations and webhook URLs are sensitive too.
 _ENV_KEYS = {"delivery_mode": "TEAMS_DELIVERY_MODE", "incoming_webhook_url": "TEAMS_INCOMING_WEBHOOK_URL",
              "access_token": "TEAMS_GRAPH_ACCESS_TOKEN", "team_id": "TEAMS_TEAM_ID", "channel_id": "TEAMS_CHANNEL_ID", "chat_id": "TEAMS_CHAT_ID"}
-_GRAPH_ENV_KEYS = ("MSGRAPH_TENANT_ID", "MSGRAPH_CLIENT_ID", "MSGRAPH_CLIENT_SECRET",
-                   "MSGRAPH_SCOPE", "MSGRAPH_AUTHORITY_URL")
 _RECORD_SECRET_KEYS = {"webhookurl", "incomingwebhookurl", "accesstoken", "clientsecret", "authorization"}
 
 
@@ -80,7 +81,7 @@ def _delivery_error(service: str, exc: Exception) -> ValueError:
 
 
 class _StaticAccessTokenProvider:
-    """Minimal token-provider shim so outbound Graph delivery can reuse the shared client."""
+    """Adapt an explicitly supplied token to the plugin's Graph client."""
 
     def __init__(self, access_token: str):
         self._access_token = str(access_token or "").strip()
@@ -89,9 +90,6 @@ class _StaticAccessTokenProvider:
         if not self._access_token:
             raise ValueError("TEAMS_GRAPH_ACCESS_TOKEN is required for graph delivery mode.")
         return self._access_token
-
-    def clear_cache(self) -> None:
-        return None
 
 
 class TeamsSummaryWriter:
@@ -148,7 +146,6 @@ class TeamsSummaryWriter:
         return {"delivery_mode": "incoming_webhook", "status_code": response.status_code, "delivered": True}
 
     async def _write_summary_via_graph(self, payload: Any, config: dict[str, Any]) -> dict[str, Any]:
-        graph_client = self._build_graph_client(config)
         chat_id = str(config.get("chat_id") or "").strip()
         if chat_id:
             path = f"/chats/{quote(chat_id, safe='')}/messages"
@@ -160,24 +157,35 @@ class TeamsSummaryWriter:
                 raise ValueError("Graph delivery mode requires chat_id, or both team_id and channel_id.")
             path = f"/teams/{quote(team_id, safe='')}/channels/{quote(channel_id, safe='')}/messages"
             target = {"target_type": "channel", "team_id": team_id, "channel_id": channel_id}
+        body = {"body": {"contentType": "html", "content": self._render_summary_html(payload)}}
         try:
-            response = await graph_client.post_json(path, json_body={"body": {"contentType": "html", "content": self._render_summary_html(payload)}})
+            if self._graph_client is not None:
+                response = await self._graph_client.post_json(path, json_body=body)
+            else:
+                async with httpx.AsyncClient(timeout=20, trust_env=False, transport=self._transport) as http:
+                    graph_client = self._build_graph_client(config, http)
+                    response = await graph_client.post_json(path, json_body=body)
+        except GraphConfigError:
+            raise
         except Exception as exc:
             raise _delivery_error("Graph", exc) from None
         return {"delivery_mode": "graph", **target, "message_id": (response or {}).get("id"), "web_url": (response or {}).get("webUrl")}
 
-    def _build_graph_client(self, config: dict[str, Any]) -> Any:
-        if self._graph_client is not None:
-            return self._graph_client
-        from tools.microsoft_graph_auth import GraphCredentials, MicrosoftGraphTokenProvider
-        from tools.microsoft_graph_client import MicrosoftGraphClient
+    @staticmethod
+    def _build_graph_client(config: dict[str, Any], client: httpx.AsyncClient) -> GraphFileClient:
         access_token = str(config.get("access_token") or "").strip()
         if access_token:
             provider = _StaticAccessTokenProvider(access_token)
         else:
-            scoped = {name: _get_scoped_secret(name, "") for name in _GRAPH_ENV_KEYS}
-            provider = MicrosoftGraphTokenProvider(GraphCredentials.from_env(scoped), transport=self._transport)
-        return MicrosoftGraphClient(provider, transport=self._transport)
+            settings = {field_name: str(_get_scoped_secret(env_name, "") or "").strip()
+                        for field_name, env_name in (("scope", "MSGRAPH_SCOPE"), ("authority_url", "MSGRAPH_AUTHORITY_URL"))}
+            credentials = GraphCredentials(
+                *(str(_get_scoped_secret(name, "") or "").strip()
+                  for name in ("MSGRAPH_TENANT_ID", "MSGRAPH_CLIENT_ID", "MSGRAPH_CLIENT_SECRET")),
+                **{name: value for name, value in settings.items() if value},
+            )
+            provider = MicrosoftGraphTokenProvider(credentials, client=client)
+        return GraphFileClient(provider, graph_client=client)
 
     def _render_summary_markdown(self, payload: Any) -> str:
         summary = self._text(getattr(payload, "summary", None), t("platform.teams.summary.empty"))

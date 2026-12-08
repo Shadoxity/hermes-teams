@@ -145,11 +145,13 @@ class GraphFileClient:
 
     def __init__(self, token_provider: Any, *, graph_client: httpx.AsyncClient | None = None,
                  transfer_client: httpx.AsyncClient | None = None,
+                 channel_folders: Mapping[tuple[str, str], tuple[str | None, str | None]] | None = None,
                  max_file_bytes: int = DEFAULT_MAX_FILE_BYTES, max_retries: int = 2,
                  sleep: Callable[[float], Awaitable[Any]] = asyncio.sleep):
         if max_file_bytes <= 0:
             raise ValueError("max_file_bytes must be positive")
         self._token_provider = token_provider
+        self._channel_folders = dict(channel_folders or {})
         self._graph = graph_client
         self._transfer = transfer_client
         self._own_graph = graph_client is None
@@ -173,8 +175,13 @@ class GraphFileClient:
         values = values if all(values) else tuple(str(v or "").strip() for v in teams_credentials)
         if len(values) != 3 or not all(values):
             raise GraphFileError("Graph file access is not configured for this profile.")
-        from tools.microsoft_graph_auth import GraphCredentials, MicrosoftGraphTokenProvider
-        return cls(MicrosoftGraphTokenProvider(GraphCredentials(*values)), **kwargs)
+        from .graph_auth import GraphConfigError, GraphCredentials, MicrosoftGraphTokenProvider
+        try:
+            credentials = GraphCredentials(*values)
+        except GraphConfigError as exc:
+            raise GraphFileError(str(exc)) from None
+        provider = MicrosoftGraphTokenProvider(credentials, client=kwargs.get("graph_client"))
+        return cls(provider, **kwargs)
 
     async def aclose(self) -> None:
         if self._own_graph and self._graph is not None:
@@ -256,6 +263,9 @@ class GraphFileClient:
             await self._sleep(_retry_delay(response, attempt))
         raise GraphFileError("Microsoft Graph retry limit reached.")
 
+    async def post_json(self, path: str, *, json_body: dict[str, Any]) -> dict[str, Any]:
+        return await self._request("POST", path, json=json_body)
+
     async def get_message_attachments(self, team_id: str, channel_id: str, message_id: str,
                                       root_id: str | None = None) -> list[dict[str, Any]]:
         base = f"/teams/{_segment(team_id)}/channels/{_segment(channel_id)}/messages"
@@ -311,7 +321,20 @@ class GraphFileClient:
         return files
 
     async def get_channel_folder(self, team_id: str, channel_id: str) -> dict[str, Any]:
-        folder = await self._request("GET", f"/teams/{_segment(team_id)}/channels/{_segment(channel_id)}/filesFolder")
+        team_segment, channel_segment = _segment(team_id), _segment(channel_id)
+        configured = self._channel_folders.get((team_id.lower(), channel_id))
+        if configured is not None:
+            drive_id, folder_item_id = configured
+            if not drive_id or not folder_item_id:
+                raise GraphFileError("Configure both drive_id and folder_item_id for this Teams channel.")
+            folder = await self.get_drive_item(drive_id, folder_item_id)
+            if folder.get("id") != folder_item_id or not isinstance(folder.get("folder"), dict):
+                raise GraphFileError("The configured SharePoint item is not the expected folder.")
+            # The drive root, used by some channels, need not have a parent reference.
+            parent = folder.get("parentReference") or {}
+            return {**folder, "parentReference": {**parent, "driveId": drive_id}}
+
+        folder = await self._request("GET", f"/teams/{team_segment}/channels/{channel_segment}/filesFolder")
         if not folder.get("id") or not (folder.get("parentReference") or {}).get("driveId"):
             raise GraphFileError("Teams did not provide this channel's file storage identifiers.")
         return folder
