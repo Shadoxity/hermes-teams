@@ -17,6 +17,7 @@ For manual setup, follow [Hermes installation](docs/INSTALL.md) and [Teams/Azure
 | Channel downloads | Download actual SharePoint file bytes from incoming attachments or a specified earlier message/thread. |
 | Channel uploads | Upload to the channel's actual files folder and post a document card with an authenticated file link. |
 | Formatted posts | Distinct report, status, and document layouts with headings, facts, sections, and HTTPS buttons. |
+| Inline summaries | An optional Teams preview widget shows a compact summary and a link to the full item in one message. |
 | Edited streaming | Update the original reply as output arrives, preserving its thread. |
 | Reactions | Processing reactions and connector reaction operations, with an opt-out. |
 | Personal files | Offer a file-consent card and transfer bytes after the intended recipient accepts. |
@@ -32,7 +33,7 @@ Enabling this plugin registers `hermes-teams:teams-cards` with Hermes. Agents ca
 
 ## Tools
 
-`teams_post` accepts a `chat_id`, a structured `post`, and optional `reply_to`. The post requires `template` (`report`, `status`, or `document`) and `title`; optional fields include `summary`, `status`, `facts`, `sections`, and `actions`. See [report](examples/report.json), [status](examples/status.json), and [document](examples/document.json) inputs.
+`teams_post` accepts a `chat_id`, a structured `post`, and optional `reply_to`. Choose the Adaptive Card layouts `report`, `status`, and `document`, or use `summary_widget` for a compact inline preview when enabled for the profile. The widget requires a title and summary and can include one full-item link. [Adaptive Card examples](docs/CARDS.md#input-and-examples) · [Widget configuration](docs/CARDS.md#inline-summary-widget)
 
 ```json
 {
@@ -52,7 +53,9 @@ Enabling this plugin registers `hermes-teams:teams-cards` with Hermes. Agents ca
 | Action | Fields |
 | --- | --- |
 | `download` | `chat_id`, `message_id`; optional `root_id` for a reply and `include_thread` for root/reply files. |
-| `upload` | `chat_id`, local `path`; optional `filename`, `caption`, and `root_id`. |
+| `upload` | `chat_id`, local `path`, and optional `filename`, `caption`, `root_id`, and `summary_widget`. |
+
+`teams_files` can deliver a generated report with an inline summary in one message. Supply `summary_widget` with a title, summary, and optional facts in the upload call. The plugin adds the actual SharePoint link after upload. [Upload example](skills/teams-cards/references/tool-reference.md#teams_files)
 
 `message_id` is required for every download, including `include_thread=true`;
 `path` is required only for uploads. Missing/invalid action fields return a safe

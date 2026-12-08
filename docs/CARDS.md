@@ -2,7 +2,7 @@
 
 For agent composition and delivery workflows, load the bundled [Teams cards skill](../skills/teams-cards/SKILL.md) with `skill_view(name="hermes-teams:teams-cards")`. It includes layout recipes, field limits, thread routing, and recovery from partial file delivery. This page describes the renderer.
 
-`teams_post` and `hermes teams-post` accept the same structured post object. The renderer uses three distinct layouts without exposing arbitrary Adaptive Card JSON to the caller:
+`teams_post` and `hermes teams-post` accept structured post objects. The Adaptive Card renderer provides three layouts.
 
 | Template | Layout | Use |
 | --- | --- | --- |
@@ -14,7 +14,7 @@ Status words remain visible as text. Recognized statuses choose a semantic host 
 
 ## Input and examples
 
-Required fields are `template` and `title`. Optional fields remain `summary`, `status`, `facts` (`label`/`value`), `sections` (`title`/`text`), and `actions` (`label`/`url`). No new fields or tool-schema changes are needed. Text is literal: Markdown-looking input is escaped, while link buttons use validated HTTPS URLs.
+Adaptive Cards require `template` and `title`. Optional fields include `summary`, `status`, `facts` (`label`/`value`), `sections` (`title`/`text`), and `actions` (`label`/`url`). The renderer escapes text and validates HTTPS links.
 
 Start with the [report](../examples/report.json), [status](../examples/status.json), or [document](../examples/document.json) example. Replace all example details and URLs before posting. The example links are not generated artifacts.
 
@@ -23,6 +23,25 @@ hermes teams-post --post-json examples/report.json --chat-id "19:example@thread.
 ```
 
 This prints card JSON without contacting Teams. It does not render a visual preview or prove Teams delivery. When deliberately sending, use the intended channel and remove `--validate-only`; retain the thread suffix or supply `--reply-to` when replying.
+
+## Inline summary widget
+
+Use `teams_post` with `template: summary_widget` to show a compact summary in the conversation. The widget contains a title, a brief summary, and up to four facts. Include one durable HTTPS link to the full item when available. The link appears as ordinary message text above the widget. [Widget example and limits](../skills/teams-cards/references/tool-reference.md#inline-summary-widget)
+
+For a file generated on disk, use one `teams_files` upload with the optional `summary_widget` object. Give it the title, summary, and optional facts. The plugin uploads the full file, then posts the widget with the actual SharePoint link in place of the usual document card. [Upload example and recovery](../skills/teams-cards/references/tool-reference.md#teams_files)
+
+Enable the widget for the intended Hermes profile. Set `widget_origin` to the existing agent's public HTTPS scheme and hostname. Use an origin such as `https://bot.example.com` and omit any webhook path, query string, or fragment.
+
+```yaml
+platforms:
+  teams:
+    extra:
+      widget_origin: https://bot.example.com
+```
+
+The plugin generates one self-contained HTML layout with the Teams handshake and content-based sizing. It accepts structured plain text and loads no remote resources. The serialized message has a 12 KiB UTF-8 limit. Upload a full HTML report as a standalone file using `teams_files`.
+
+Microsoft provides inline widgets as a preview. Use a supported Teams client to verify the widget opens inline, renders the summary and facts, and leaves the full-item link visible. A send receipt confirms message delivery. Use one standard Adaptive Card when widget validation fails before delivery, and verify the channel before retrying an ambiguous send. [Microsoft's Teams widget guide](https://learn.microsoft.com/en-us/microsoftteams/platform/html-widgets/send-html-widgets)
 
 ## Rendering boundaries
 

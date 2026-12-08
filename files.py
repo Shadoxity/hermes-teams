@@ -6,6 +6,7 @@ are local to this plugin and preserve existing SharePoint permissions.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 import json
 import logging
@@ -320,15 +321,25 @@ class TeamsFilesMixin(TeamsPostingMixin):
                            "name": attachment.get("name", Path(path).name)})
         return result
 
+    def _widget_activity(self, post):
+        from .widgets import build_widget_activity
+        try:
+            return build_widget_activity(post, origin=self._extra.get("widget_origin", ""))
+        except ValueError as exc:
+            raise FriendlyFileError(str(exc)) from None
+
     async def send_rich_post(self, chat_id, post, reply_to=None):
         from gateway.platforms.base import SendResult
         try:
-            card, fallback = build_card(post), render_fallback(post)
-            # A card plus activity.text becomes two Teams activities and cannot
-            # create one channel root. Keep accessible text in fallbackText and
-            # the notification summary instead.
-            payload = {"type": "message", "summary": fallback,
-                       "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive", "content": card}]}
+            if isinstance(post, Mapping) and post.get("template") == "summary_widget":
+                payload = self._widget_activity(post)
+            else:
+                card, fallback = build_card(post), render_fallback(post)
+                # A card plus activity.text becomes two Teams activities and cannot
+                # create one channel root. Keep accessible text in fallbackText and
+                # the notification summary instead.
+                payload = {"type": "message", "summary": fallback,
+                           "attachments": [{"contentType": "application/vnd.microsoft.card.adaptive", "content": card}]}
             result = await self._post_activity(chat_id, payload, reply_to=reply_to)
             message_id = field(result, "id")
             return SendResult(success=bool(message_id), message_id=message_id,
@@ -336,21 +347,32 @@ class TeamsFilesMixin(TeamsPostingMixin):
         except Exception as exc:
             return SendResult(success=False, error=self._file_error(exc))
 
-    async def send_document(self, chat_id, file_path, caption=None, file_name=None, reply_to=None, metadata=None, **kwargs):
+    async def send_document(self, chat_id, file_path, caption=None, file_name=None, reply_to=None, metadata=None,
+                            *, summary_widget=None, **kwargs):
         from gateway.platforms.base import SendResult
         ref = self._conv_refs.get(chat_id)
         conv_type = field(field(ref, "conversation"), "conversation_type", "conversationType")
         if conv_type == "personal":
+            if summary_widget is not None:
+                return SendResult(success=False, error="File uploads with an inline summary are supported in channels only.")
             return await self._send_file_consent(chat_id, file_path, caption=caption, file_name=file_name)
         try:
+            widget = None
+            if summary_widget is not None:
+                if not isinstance(summary_widget, Mapping) or summary_widget.keys() - {"title", "summary", "facts"}:
+                    raise FriendlyFileError("summary_widget must be an object with title, summary and optional facts.")
+                widget = {"template": "summary_widget", **summary_widget}
+                self._widget_activity(widget)
             target = self._file_target(chat_id)
             item = await self._file_client().upload_channel_file(
                 target.team_id, target.channel_id, str(file_path).removeprefix("file://"), filename=file_name)
-            sent = await self.send_rich_post(chat_id, {
-                "template": "document", "title": item.get("name") or file_name or Path(file_path).name,
-                "summary": caption or "File uploaded to this channel's SharePoint storage.",
-                "actions": [{"label": "Open file", "url": item["webUrl"]}],
-            }, reply_to=reply_to)
+            if widget is None:
+                post = {"template": "document", "title": item.get("name") or file_name or Path(file_path).name,
+                        "summary": caption or "File uploaded to this channel's SharePoint storage.",
+                        "actions": [{"label": "Open file", "url": item["webUrl"]}]}
+            else:
+                post = {**widget, "actions": [{"label": "Open full item", "url": item["webUrl"]}]}
+            sent = await self.send_rich_post(chat_id, post, reply_to=reply_to)
             if not sent.success:
                 sent.error = "File uploaded, but the Teams post failed. File: " + item["webUrl"] + ". " + (sent.error or "")
             return sent

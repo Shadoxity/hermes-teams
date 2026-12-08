@@ -490,15 +490,24 @@ async def test_native_approval_transport_failure_is_reported_without_duplicate_s
 
 
 @pytest.mark.asyncio
-async def test_rich_post_routes_to_cached_thread_reference(adapter):
+@pytest.mark.parametrize("template", ["status", "summary_widget"])
+async def test_rich_post_routes_to_cached_thread_reference(adapter, template):
     ctx = context()
     adapter._conv_refs[THREAD] = ctx.conversation_ref
-    result = await adapter.send_rich_post(THREAD, {"template": "status", "title": "Ready"})
+    adapter._extra["widget_origin"] = "https://bot.example.com"
+    result = await adapter.send_rich_post(THREAD, {
+        "template": template, "title": "Ready", "summary": "The full report is ready.",
+    })
     assert result.success and result.message_id == "sent-1"
     destination, sent = adapter._app.send.await_args.args
     assert isinstance(sent, MessageActivityInput) and destination == THREAD
     assert adapter._app.send.await_args.kwargs == {"service_url": ctx.conversation_ref.service_url}
-    assert sent.model_dump(by_alias=True)["replyToId"] == "42"
+    activity = sent.model_dump(by_alias=True, exclude_none=True)
+    assert activity["replyToId"] == "42"
+    if template == "summary_widget":
+        assert activity["textFormat"] == "extendedmarkdown"
+        assert activity["text"].startswith("```html-widget\n")
+        assert "The full report is ready." in activity["text"]
     adapter._app.reply.assert_not_awaited()
 
 

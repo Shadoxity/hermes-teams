@@ -63,6 +63,8 @@ async def files_tool(args, **kwargs):
             return json.dumps({"success": False, "error": f"{required} is required for {action} and must be a non-empty string"})
         if args.get("root_id") is not None and (not isinstance(args["root_id"], str) or not args["root_id"].strip()):
             return json.dumps({"success": False, "error": "root_id must be a non-empty string when supplied"})
+        if "summary_widget" in args and (action != "upload" or not isinstance(args["summary_widget"], dict)):
+            return json.dumps({"success": False, "error": "summary_widget is an optional object for uploads only"})
         include_thread = args.get("include_thread", False)
         if action == "download" and not isinstance(include_thread, bool):
             return json.dumps({"success": False, "error": "include_thread must be a boolean"})
@@ -72,8 +74,9 @@ async def files_tool(args, **kwargs):
                 root_id=args.get("root_id"), include_thread=include_thread)
             return json.dumps({"success": True, "files": files})
         if action == "upload":
+            widget = {"summary_widget": args["summary_widget"]} if "summary_widget" in args else {}
             result = await adapter.send_document(chat_id, args["path"], caption=args.get("caption"),
-                file_name=args.get("filename"), reply_to=args.get("root_id"))
+                file_name=args.get("filename"), reply_to=args.get("root_id"), **widget)
             return json.dumps({"success": result.success, "message_id": result.message_id, "error": result.error})
         return json.dumps({"success": False, "error": "action must be download or upload"})
     except Exception as exc:
@@ -84,7 +87,8 @@ async def files_tool(args, **kwargs):
 
 
 _POST_PROPERTIES = {
-    "template": {"type": "string", "enum": ["report", "status", "document"]},
+    "template": {"type": "string", "enum": ["report", "status", "document", "summary_widget"],
+                 "description": "Use summary_widget for a compact inline HTML summary when widgets are enabled for this profile. Provide a title (120 characters), summary (600 characters), up to four facts (50-character labels and 120-character values), and optionally one durable link to the full item in actions."},
     "title": {"type": "string"}, "summary": {"type": "string"}, "status": {"type": "string"},
     "facts": {"type": "array", "items": {"type": "object", "properties": {
         "label": {"type": "string"}, "value": {"type": "string"}}, "required": ["label", "value"]}},
@@ -94,12 +98,24 @@ _POST_PROPERTIES = {
         "label": {"type": "string"}, "url": {"type": "string"}}, "required": ["label", "url"]}},
 }
 
+_UPLOAD_WIDGET = {"type": "object", "additionalProperties": False, "required": ["title", "summary"],
+                  "description": "Optional inline summary when widgets are enabled. The plugin uploads the full file and posts one widget with its SharePoint link.",
+                  "properties": {
+                      "title": {"type": "string", "maxLength": 120},
+                      "summary": {"type": "string", "maxLength": 600},
+                      "facts": {"type": "array", "maxItems": 4, "items": {
+                          "type": "object", "additionalProperties": False, "required": ["label", "value"],
+                          "properties": {"label": {"type": "string", "maxLength": 50},
+                                         "value": {"type": "string", "maxLength": 120}},
+                      }},
+                  }}
+
 
 def register_tools(ctx):
     ctx.register_tool(name="teams_post", toolset="hermes_teams", is_async=True,
         handler=post_tool, check_fn=configured,
-        description="Publish a structured report, status or document card to a Teams channel.",
-        schema={"name": "teams_post", "description": "Post a polished Teams Adaptive Card. Use only for an intended channel post; check the returned message_id for delivery.",
+        description="Publish a structured card or compact inline summary widget to Teams.",
+        schema={"name": "teams_post", "description": "Post a report, status, or document card, or a compact inline HTML summary (summary_widget) with a link to the full item. Load the teams-cards skill for limits and template guidance. Use only for an intended post and check the returned message_id for delivery.",
                 "parameters": {"type": "object", "properties": {
                     "chat_id": {"type": "string", "description": "Teams Bot Framework conversation ID; preserve ;messageid= to reply in its thread."},
                     "reply_to": {"type": "string"},
@@ -109,7 +125,7 @@ def register_tools(ctx):
     ctx.register_tool(name="teams_files", toolset="hermes_teams", is_async=True,
         handler=files_tool, check_fn=configured,
         description="Download files from channel messages/threads or upload a file and post its link.",
-        schema={"name": "teams_files", "description": "Download files attached to a Teams channel message or thread (message_id required), or upload a generated local file (path required). Channel operations require Graph file/message permissions. Download does not read personal DM or group-chat history: personal DM attachments are cached automatically on receipt. Use root_id for a channel reply.",
+        schema={"name": "teams_files", "description": "Download files attached to a Teams channel message or thread (message_id required), or upload a generated local file (path required). An optional summary_widget posts a compact inline summary with the full file link instead of the usual document card. Channel operations require Graph file/message permissions. Download does not read personal DM or group-chat history: personal DM attachments are cached automatically on receipt. Use root_id for a channel reply.",
                 "parameters": {"type": "object", "properties": {
                     "action": {"type": "string", "enum": ["download", "upload"]},
                     "chat_id": {"type": "string"},
@@ -117,8 +133,9 @@ def register_tools(ctx):
                     "root_id": {"type": "string"}, "include_thread": {"type": "boolean"},
                     "path": {"type": "string", "description": "Required for upload: the generated local file path."},
                     "filename": {"type": "string"}, "caption": {"type": "string"},
+                    "summary_widget": _UPLOAD_WIDGET,
                 }, "required": ["action", "chat_id"]}})
-    ctx.register_cli_command("teams-post", "Post a structured Teams card from JSON", _setup_cli, _run_cli)
+    ctx.register_cli_command("teams-post", "Post a structured Teams card or summary widget from JSON", _setup_cli, _run_cli)
 
 
 def _setup_cli(parser):
@@ -131,8 +148,19 @@ def _setup_cli(parser):
 def _run_cli(args):
     post = json.loads(args.post_json.read_text(encoding="utf-8"))
     if args.validate_only:
-        from .cards import build_card
-        print(json.dumps(build_card(post), ensure_ascii=False, indent=2))
+        if isinstance(post, dict) and post.get("template") == "summary_widget":
+            from hermes_cli.config import load_config_readonly
+            from .widgets import build_widget_activity
+            teams = (load_config_readonly().get("platforms") or {}).get("teams") or {}
+            origin = (teams.get("extra") or {}).get("widget_origin", "")
+            try:
+                rendered = build_widget_activity(post, origin=origin)
+            except ValueError as exc:
+                raise SystemExit(str(exc)) from None
+        else:
+            from .cards import build_card
+            rendered = build_card(post)
+        print(json.dumps(rendered, ensure_ascii=False, indent=2))
         return
     result = asyncio.run(post_tool({"chat_id": args.chat_id, "reply_to": args.reply_to, "post": post}))
     print(result)

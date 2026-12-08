@@ -38,6 +38,7 @@ Complete this matrix for each installation and record results privately:
 | Edited streaming | Updates and final answer stay in the original thread without duplicate finals. |
 | Reactions | Processing lifecycle, opt-out, and self-event suppression behave correctly. |
 | Cards | Readable layout, fallback, and correct buttons on required desktop/web/mobile clients. |
+| Inline summary widget | One message in the intended channel or thread. Verify inline rendering, readable title/summary/facts in Teams light and dark themes, and a working full-item link. With a generated report, verify the link opens the uploaded file and the upload produced a single post. |
 | Personal file consent | Intended recipient controls transfer; wrong-user/chat, decline, expiry, and replay are rejected. |
 | Reload/scheduled delivery | Saved mappings and selected profile are used after service reload. |
 | Private/shared channels | Correct installation, site resolution, tenant, and membership boundaries. |

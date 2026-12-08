@@ -19,7 +19,7 @@ These contracts describe the `hermes-teams` plugin. Use the actual installed too
 
 The destination values above are placeholders. Omit `reply_to` for an intended new post. Preserve a thread suffix already present in `chat_id`; if both routing forms are supplied, they must refer to the same known thread. Do not invent a root ID from the current reply's ID.
 
-`post` supports only these fields; every textual value, including fact values, is a string:
+For Adaptive Cards, use these fields. Supply strings for all textual values, including fact values.
 
 | Field | Requirement or limit |
 | --- | --- |
@@ -34,6 +34,32 @@ The destination values above are placeholders. Omit `reply_to` for an intended n
 Actions accept durable HTTPS URLs on a public host with no embedded credentials or signed token parameters. Use the authenticated SharePoint web link, not an upload-session URL or temporary download URL. URL validation does not establish that the intended recipient has access.
 
 The renderer emits Adaptive Card 1.4 with escaped literal text and `Action.OpenUrl` only. Its 28 KiB UTF-8 budget includes the message envelope and fallback text, so staying within each field limit does not guarantee the combined post fits. The same content is available as plain-text fallback. Do not supply the rendered Adaptive Card object as `post`.
+
+### Inline summary widget
+
+Use the same `teams_post` tool with `post.template` set to `summary_widget`.
+
+```json
+{
+  "chat_id": "19:CHANNEL-ID@thread.tacv2",
+  "post": {
+    "template": "summary_widget",
+    "title": "Pilot review complete",
+    "summary": "The pilot met its completion target. Two usability fixes are queued before the wider trial.",
+    "facts": [{"label": "Completed sessions", "value": "18 of 20"}],
+    "actions": [{"label": "Open full review", "url": "https://example.com/reports/pilot"}]
+  }
+}
+```
+
+| Field | Requirement or limit |
+| --- | --- |
+| `title` | Required, up to 120 characters on one line. |
+| `summary` | Required, up to 600 characters. |
+| `facts` | Optional, up to four `{label, value}` objects. Label up to 50 characters and value up to 120 characters. |
+| `actions` | Optional, up to one `{label, url}` object using the same link rules as Adaptive Cards. The link opens the full item from the same message. |
+
+The plugin supplies a fixed layout and escapes text. The widget uses a 12 KiB UTF-8 budget for the serialized message. The selected profile must have `platforms.teams.extra.widget_origin` set to the agent's existing public HTTPS origin. Set this in profile configuration. If the widget fails configuration or size validation before sending, use a standard `report` or `status` card with the same full-item link. Check the intended Teams client before claiming it rendered inline. [Microsoft Teams HTML widget preview](https://learn.microsoft.com/en-us/microsoftteams/platform/html-widgets/send-html-widgets)
 
 ## `teams_files`
 
@@ -50,7 +76,24 @@ To deliver a local channel file:
 }
 ```
 
-Use a real existing path visible to the plugin's host, not an attachment label or a path on a different computer. `filename`, `caption`, and `root_id` are optional. This action posts its own document card with an Open file button; it is not an upload-only primitive. The tool does not expose a `post` field for customizing that automatically generated card.
+Use an existing path visible to the plugin's host. `filename`, `caption`, and `root_id` are optional. By default the action posts a document card with an Open file button.
+
+For a local report with an inline summary, add `summary_widget` to the same upload call. It takes `title`, `summary`, and optional `facts` using the widget limits above. The plugin uploads the full file once and posts one message containing the widget and the resulting SharePoint link. It creates the action from that uploaded item's URL.
+
+```json
+{
+  "action": "upload",
+  "chat_id": "19:CHANNEL-ID@thread.tacv2",
+  "path": "/absolute/path/to/pilot-review.html",
+  "summary_widget": {
+    "title": "Pilot review complete",
+    "summary": "The pilot met its completion target. Two usability fixes are queued before the wider trial.",
+    "facts": [{"label": "Completed sessions", "value": "18 of 20"}]
+  }
+}
+```
+
+Widget configuration and input are checked before upload. If validation fails at that stage, correct the input or retry once as a regular upload. If the file uploaded but posting failed, preserve the reported URL and follow the partial-delivery guidance below.
 
 To retrieve files for analysis, use `action: download`, `chat_id`, and `message_id`; add the correct `root_id` for a reply, or `include_thread: true` to include files from the specified root and its replies. Inspect returned paths/types before claiming to understand a file. Downloading is not a request to redistribute it. Group-chat file uploads and standalone personal consent are outside this channel tool.
 

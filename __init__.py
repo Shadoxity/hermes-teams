@@ -9,7 +9,7 @@ def register(ctx):
 
     register_adapter(ctx)
     register_tools(ctx)
-    description = "Compose Teams reports, status updates, and file cards."
+    description = "Compose Teams reports, status updates, file cards, and inline summary widgets."
     ctx.register_skill(
         "teams-cards",
         Path(__file__).parent / "skills" / "teams-cards" / "SKILL.md",
