@@ -211,6 +211,7 @@ class TeamsFilesMixin(TeamsPostingMixin):
                 chat_id = field(conversation, "id", default="")
                 target = self._file_targets.get(flat_conversation_id(str(chat_id)))
         media, errors, seen = [], [], set()
+        deferred_missing = 0
         for attachment in attachments:
             kind = str(field(attachment, "content_type", "contentType", default="")).lower()
             url = str(field(attachment, "content_url", "contentUrl", default=""))
@@ -232,6 +233,20 @@ class TeamsFilesMixin(TeamsPostingMixin):
                 cached = await self._cache_attachment(attachment)
                 if cached:
                     media.append(cached)
+                elif target and kind == "application/vnd.microsoft.teams.file.download.info" and not field(
+                    field(attachment, "content", default={}), "downloadUrl", "download_url"
+                ):
+                    # Known channel messages can still recover incomplete file metadata
+                    # through the exact-message Graph hydration below. Do not report a
+                    # failure before that existing fallback has had a chance to succeed.
+                    deferred_missing += 1
+                elif not kind.startswith("application/vnd.microsoft.card") and (
+                    url or kind == "application/vnd.microsoft.teams.file.download.info"
+                ):
+                    # The cache helper intentionally suppresses remote exception details.
+                    # Do not turn an attachment-only DM into an unexplained blank message.
+                    # Cards and body mirrors are not files and must remain silent skips.
+                    errors.append("The attachment could not be downloaded or cached. Please resend the file.")
         # Teams sometimes delivers only an HTML body with attachment placeholders.
         # Fetch exactly the triggering message/reply; do not observe unrelated chatter.
         text = str(field(activity, "text", default=""))
@@ -246,6 +261,7 @@ class TeamsFilesMixin(TeamsPostingMixin):
             and not field(field(a, "content", default={}), "downloadUrl", "download_url")
             for a in attachments)
         if target and ("<attachment" in text or html_files or html_only or missing_file_url):
+            before_hydration = len(media)
             try:
                 chat_id = str(field(field(activity, "conversation"), "id", default=""))
                 message_id = str(field(activity, "id", default=""))
@@ -263,6 +279,8 @@ class TeamsFilesMixin(TeamsPostingMixin):
                             errors.append(self._file_error(exc))
             except Exception as exc:
                 errors.append(self._file_error(exc))
+            if len(media) - before_hydration < deferred_missing:
+                errors.append("The attachment could not be downloaded or cached. Please resend the file.")
         return media, list(dict.fromkeys(errors))
 
     @staticmethod
@@ -274,6 +292,17 @@ class TeamsFilesMixin(TeamsPostingMixin):
         return f"Teams operation failed ({type(exc).__name__}); delivery was not confirmed."
 
     async def download_message_files(self, chat_id, message_id, root_id=None, include_thread=False):
+        ref = self._conv_refs.get(chat_id)
+        conv_type = field(field(ref, "conversation"), "conversation_type", "conversationType")
+        if conv_type in ("personal", "groupChat"):
+            raise FriendlyFileError(
+                "teams_files download supports channel messages only, not personal DM or group-chat history. "
+                "Personal DM attachments are downloaded automatically when received; resend the file if unavailable.")
+        if flat_conversation_id(str(chat_id)) not in self._file_targets:
+            raise FriendlyFileError(
+                "Channel file location is unknown. teams_files download supports channel messages only, "
+                "not personal DM or group-chat history. Personal DM attachments are downloaded automatically "
+                "when received. For a channel, mention the bot there first or configure file_targets.")
         target = self._file_target(chat_id)
         client = self._file_client()
         root = root_id or thread_root(chat_id)
