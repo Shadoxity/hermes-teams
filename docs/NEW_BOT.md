@@ -13,9 +13,9 @@ Choose the file access model with the tenant administrator:
 | Model | Setup |
 | --- | --- |
 | Tenant-wide files: tested setup | Application `Sites.ReadWrite.All` with explicit tenant-administrator consent, using the same bot/Graph identity. This reaches sites beyond installed teams; installing or removing the Teams app does not narrow this grant. |
-| Selected sites | Application `Sites.Selected`, administrator consent, an explicit `write` grant on the intended site, and both drive and folder item IDs in the channel mapping. Obtain the actual storage IDs and follow the [selected-site setup](INSTALL.md#configure-selected-site-access). |
+| Selected sites | Application `Sites.Selected` with Entra admin consent and site-specific `write` grants. Build the Teams package with `--file-read-rsc` and consent to `File.Read.Group` in the intended teams. [Selected-site setup](INSTALL.md#configure-selected-site-access) |
 
-Explicit drive and folder item IDs let the plugin use SharePoint Graph endpoints directly under the site grant. Automatic Teams folder discovery through `GET /teams/{team-id}/channels/{channel-id}/filesFolder` requires its own supported permission. Test the selected-site setup in the intended channel. [filesFolder permission table](https://learn.microsoft.com/en-us/graph/api/channel-get-filesfolder?view=graph-rest-1.0)
+The plugin discovers the destination for each channel with `GET /teams/{team-id}/channels/{channel-id}/filesFolder`. The `File.Read.Group` Teams grant covers this lookup, and the SharePoint grant covers file operations. Private and shared channels may need their own Teams installation and SharePoint grants. [Channel folder permissions](https://learn.microsoft.com/en-us/graph/api/channel-get-filesfolder?view=graph-rest-1.0) · [Teams RSC](https://learn.microsoft.com/en-us/microsoftteams/platform/graph-api/rsc/resource-specific-consent#rsc-permissions-for-teams)
 
 `Sites.FullControl.All` is not needed for this plugin's file-data operations. Do not grant site-permission administration to the runtime bot. For channel-message lookup, declare application RSC `ChannelMessage.Read.Group` in the Teams package and consent for each installed host team. Bot posts/replies use the connector, not Graph migration permissions. [Graph permissions](https://learn.microsoft.com/en-us/graph/permissions-reference), [selected permissions](https://learn.microsoft.com/en-us/graph/permissions-selected-overview)
 
@@ -40,7 +40,7 @@ The parent output directory must exist. The builder refuses to overwrite files. 
 
 The ZIP contains only `manifest.json`, `color.png`, and `outline.png`. The builder checks GUIDs, text bounds, URL syntax, PNG structure/checksums/dimensions, and the capability layout. It does not register identities, consent, verify URL ownership, or judge icon appearance. Validate and review the package using Teams Developer Portal. [Packaging](https://learn.microsoft.com/en-us/microsoftteams/platform/concepts/build-and-test/apps-package)
 
-Manifest 1.25 declares personal/team bot scopes, `supportsFiles: true`, `ChannelMessage.Read.Group`, and `supportsChannelFeatures: "tier1"`. Group-chat scope is omitted because the channel file tools do not support it. `webApplicationInfo.resource` is `api://<bot-id>` for the required RSC field; this does not configure SSO. Keep app IDs stable when updating a package and increase its version.
+Manifest 1.25 declares personal/team bot scopes, `supportsFiles: true`, `ChannelMessage.Read.Group`, and `supportsChannelFeatures: "tier1"`. Add `--file-read-rsc` to request `File.Read.Group` for channel-folder discovery when using selected sites. Group-chat scope is omitted because the channel file tools do not support it. `webApplicationInfo.resource` is `api://<bot-id>` for the required RSC field. Keep app IDs stable when updating a package and increase its version.
 
 ## Publish, install, and verify
 

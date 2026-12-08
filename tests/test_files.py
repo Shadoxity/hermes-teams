@@ -194,58 +194,58 @@ async def test_file_upload_posts_link_in_original_thread(adapter):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("folder_id", ["folder-item-id", None])
-async def test_explicit_sharepoint_folder_upload_survives_inbound_route(adapter, tmp_path, monkeypatch, folder_id):
-    team_id = "a" + TEAM[1:]
-    route = {"team_id": team_id, "channel_id": CHANNEL, "drive_id": "drive-id"}
-    if folder_id:
-        route["folder_item_id"] = folder_id
-    adapter._extra = {"file_targets": {CHANNEL: route.copy()}}
-    adapter._tenant_id, adapter._client_id, adapter._client_secret = "tenant", "client", "secret"
+async def test_file_upload_discovers_each_observed_channel_folder(adapter, tmp_path, monkeypatch):
+    private_channel = "19:private@thread.tacv2"
+    private_url = "https://contoso.sharepoint.com/sites/Example-Private/Shared%20Documents/file.txt"
     monkeypatch.setattr(runtime, "profile_home", lambda: tmp_path)
     adapter._init_teams_files()
-    incoming = activity([])
-    incoming.channel_data["team"]["aadGroupId"] = team_id.upper()
-    adapter._remember_file_context(incoming)
-    assert "drive_id" not in adapter._targets_file.read_text()
-    monkeypatch.setattr(adapter, "_file_client", files_module.TeamsFilesMixin._file_client.__get__(adapter))
-    shared = ModuleType("gateway.platforms._shared")
-    shared.get_scoped_secret = lambda name, default: default
-    monkeypatch.setitem(sys.modules, "gateway.platforms._shared", shared)
+    adapter._remember_file_context(activity([]))
+    incoming_private = activity([], chat=private_channel)
+    incoming_private.channel_data["channel"]["id"] = private_channel
+    adapter._remember_file_context(incoming_private)
 
     path = tmp_path / "file.txt"
-    path.write_bytes(b"small verification file")
+    data = b"small verification file"
+    path.write_bytes(data)
     requests = []
+    destinations = {
+        CHANNEL: ("general-drive", "general-folder"),
+        private_channel: ("private-drive", "private-folder"),
+    }
+    content_path = {
+        channel: f"/v1.0/drives/{drive}/items/{folder}:/file.txt:/content"
+        for channel, (drive, folder) in destinations.items()
+    }
+    urls_by_path = {content_path[CHANNEL]: FILE_URL, content_path[private_channel]: private_url}
 
     def graph_request(request):
         requests.append((request.method, request.url.path))
         if request.method == "GET":
-            return httpx.Response(200, json={"id": folder_id, "folder": {}})
-        assert request.content == path.read_bytes()
-        return httpx.Response(201, json={"id": "new-file", "name": "file.txt", "webUrl": FILE_URL})
+            channel = request.url.path.split("/")[-2]
+            assert request.url.path == f"/v1.0/teams/{TEAM}/channels/{channel}/filesFolder"
+            drive, folder = destinations[channel]
+            return httpx.Response(200, json={"id": folder, "parentReference": {"driveId": drive}})
+        assert request.method == "PUT" and request.content == data
+        return httpx.Response(201, json={"id": "new-file", "name": "file.txt", "webUrl": urls_by_path[request.url.path]})
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(graph_request)) as graph_http:
-        def graph_from_profile(scoped_getter, *, teams_credentials, **kwargs):
-            token_provider = SimpleNamespace(get_access_token=AsyncMock(return_value="graph-token"))
-            return GraphFileClient(token_provider, graph_client=graph_http, **kwargs)
+        token_provider = SimpleNamespace(get_access_token=AsyncMock(return_value="graph-token"))
+        adapter.client = GraphFileClient(token_provider, graph_client=graph_http)
+        for chat_id in (THREAD, private_channel):
+            result = await adapter.send_document(chat_id, path)
+            assert result.success and result.message_id == "posted", result.error
 
-        monkeypatch.setattr(GraphFileClient, "from_profile", graph_from_profile)
-        result = await adapter.send_document(CHANNEL, path)
-
-    assert adapter._extra["file_targets"][CHANNEL] == route
-    if folder_id is None:
-        assert not result.success and "both drive_id and folder_item_id" in result.error
-        assert requests == []
-        adapter._post_activity.assert_not_awaited()
-        return
-    assert result.success and result.message_id == "posted"
     assert requests == [
-        ("GET", "/v1.0/drives/drive-id/items/folder-item-id"),
-        ("PUT", "/v1.0/drives/drive-id/items/folder-item-id:/file.txt:/content"),
+        ("GET", f"/v1.0/teams/{TEAM}/channels/{CHANNEL}/filesFolder"),
+        ("PUT", content_path[CHANNEL]),
+        ("GET", f"/v1.0/teams/{TEAM}/channels/{private_channel}/filesFolder"),
+        ("PUT", content_path[private_channel]),
     ]
-    chat_id, payload = adapter._post_activity.await_args.args
-    assert chat_id == CHANNEL
-    assert payload["attachments"][0]["content"]["actions"][0]["url"] == FILE_URL
+    posts = [
+        (chat_id, payload["attachments"][0]["content"]["actions"][0]["url"])
+        for chat_id, payload in (call.args for call in adapter._post_activity.await_args_list)
+    ]
+    assert posts == [(THREAD, FILE_URL), (private_channel, private_url)]
 
 
 @pytest.mark.asyncio

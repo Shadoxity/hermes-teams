@@ -71,7 +71,6 @@ class TeamsFilesMixin(TeamsPostingMixin):
         from .runtime import profile_home
         self._graph_files = None
         self._file_targets = {}
-        self._channel_folders = {}
         self._team_detail_cache = {}
         self._team_detail_inflight = {}
         self._targets_file = Path(profile_home()) / "plugin-data" / "hermes-teams" / "channels.json"
@@ -82,14 +81,7 @@ class TeamsFilesMixin(TeamsPostingMixin):
             except (ValueError, TypeError, OSError):
                 log.warning("Stored Teams channel mapping could not be loaded")
         for chat, data in self._extra.get("file_targets", {}).items():
-            route = dict(data)
-            has_folder = "drive_id" in route or "folder_item_id" in route
-            drive_id = route.pop("drive_id", None)
-            folder_item_id = route.pop("folder_item_id", None)
-            target = ChannelTarget(**route)
-            self._file_targets[flat_conversation_id(str(chat))] = target
-            if has_folder:
-                self._channel_folders[target.team_id.lower(), target.channel_id] = (drive_id, folder_item_id)
+            self._file_targets[flat_conversation_id(str(chat))] = ChannelTarget(**data)
 
     def _remember_file_context(self, activity):
         target = extract_target(activity)
@@ -197,7 +189,6 @@ class TeamsFilesMixin(TeamsPostingMixin):
                 get_scoped_secret,
                 teams_credentials=(self._tenant_id, self._client_id, self._client_secret),
                 max_file_bytes=int(self._extra.get("max_file_bytes", 100 * 1024 * 1024)),
-                channel_folders=self._channel_folders,
             )
         return self._graph_files
 

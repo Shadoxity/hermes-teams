@@ -104,17 +104,26 @@ def test_existing_output_never_overwritten(inputs, assets):
     assert assets["output"].read_bytes() == b"existing package"
 
 
-def test_cli_build_and_input_failure(inputs, assets, capsys):
+@pytest.mark.parametrize("flags,extra_permissions", [
+    ([], []),
+    (["--file-read-rsc"], [{"name": "File.Read.Group", "type": "Application"}]),
+], ids=["default", "file-read-rsc"])
+def test_cli_build_and_input_failure(inputs, assets, capsys, flags, extra_permissions):
     inputs.update(display_name="Example Assistant", full_name="Example Company's Assistant",
                   short_description="An assistant for our team.",
                   full_description="Work with our team's documents and share progress in Teams.")
     args = [part for key, value in {**inputs, **assets}.items() for part in ("--" + key.replace("_", "-"), str(value))]
+    args.extend(flags)
     assert builder.main(args) == 0
     assert "Created" in capsys.readouterr().out
     with zipfile.ZipFile(assets["output"]) as package:
         manifest = json.loads(package.read("manifest.json"))
     assert manifest["name"] == {"short": inputs["display_name"], "full": inputs["full_name"]}
     assert manifest["description"] == {"short": inputs["short_description"], "full": inputs["full_description"]}
+    assert manifest["authorization"]["permissions"]["resourceSpecific"] == [
+        {"name": "ChannelMessage.Read.Group", "type": "Application"},
+        *extra_permissions,
+    ]
     with pytest.raises(SystemExit) as exc:
         builder.main(args)
     assert exc.value.code == 2

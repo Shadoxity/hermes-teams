@@ -89,7 +89,8 @@ def build_manifest(*, bot_id: str, app_id: str, developer_name: str,
                    version: str = "1.0.0", display_name: str = DEFAULT_DISPLAY_NAME,
                    full_name: str | None = None,
                    short_description: str = DEFAULT_SHORT_DESCRIPTION,
-                   full_description: str = DEFAULT_FULL_DESCRIPTION) -> dict:
+                   full_description: str = DEFAULT_FULL_DESCRIPTION,
+                   file_read_rsc: bool = False) -> dict:
     """Return a minimal Teams manifest with validated owner-supplied identity and copy."""
     bot_id = _guid(bot_id, "bot_id")
     app_id = _guid(app_id, "app_id")
@@ -101,6 +102,9 @@ def build_manifest(*, bot_id: str, app_id: str, developer_name: str,
     if (not isinstance(version, str) or len(version) > 256
             or not re.fullmatch(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)", version)):
         raise ValueError("version must have three numeric components, for example 1.0.0")
+    resource_permissions = [{"name": "ChannelMessage.Read.Group", "type": "Application"}]
+    if file_read_rsc:
+        resource_permissions.append({"name": "File.Read.Group", "type": "Application"})
     return {
         "$schema": f"https://developer.microsoft.com/json-schemas/teams/v{MANIFEST_VERSION}/MicrosoftTeams.schema.json",
         "manifestVersion": MANIFEST_VERSION,
@@ -123,9 +127,7 @@ def build_manifest(*, bot_id: str, app_id: str, developer_name: str,
                   "supportsFiles": True, "isNotificationOnly": False}],
         "supportsChannelFeatures": "tier1",
         "webApplicationInfo": {"id": bot_id, "resource": f"api://{bot_id}"},
-        "authorization": {"permissions": {"resourceSpecific": [
-            {"name": "ChannelMessage.Read.Group", "type": "Application"}
-        ]}},
+        "authorization": {"permissions": {"resourceSpecific": resource_permissions}},
     }
 
 
@@ -216,6 +218,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--outline-icon", required=True, help="Owner-supplied 32x32 PNG")
     parser.add_argument("--output", required=True, help="New ZIP path; its parent directory must exist")
     parser.add_argument("--version", default="1.0.0")
+    parser.add_argument("--file-read-rsc", action="store_true",
+                        help="Request team-scoped channel folder discovery for Sites.Selected deployments")
     args = parser.parse_args(argv)
     try:
         destination = build_package(**vars(args))
