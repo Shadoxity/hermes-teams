@@ -12,7 +12,7 @@ Choose the file access model with the tenant administrator:
 
 | Model | Setup |
 | --- | --- |
-| Tenant-wide files: tested setup | Application `Sites.ReadWrite.All` with explicit tenant-administrator consent, using the same bot/Graph identity. This reaches sites beyond installed teams; installing or removing the Teams app does not narrow this grant. |
+| Tenant-wide files | Microsoft Graph application `Sites.ReadWrite.All` with tenant-admin consent. This covers file access and channel-folder discovery across the tenant without individual SharePoint site grants. [Tenant-wide setup](INSTALL.md#configure-tenant-wide-file-access) |
 | Selected sites | Application `Sites.Selected` with Entra admin consent and site-specific `write` grants. Build the Teams package with `--file-read-rsc` and consent to `File.Read.Group` in the intended teams. [Selected-site setup](INSTALL.md#configure-selected-site-access) |
 
 The plugin discovers the destination for each channel with `GET /teams/{team-id}/channels/{channel-id}/filesFolder`. The `File.Read.Group` Teams grant covers this lookup, and the SharePoint grant covers file operations. Private and shared channels may need their own Teams installation and SharePoint grants. [Channel folder permissions](https://learn.microsoft.com/en-us/graph/api/channel-get-filesfolder?view=graph-rest-1.0) · [Teams RSC](https://learn.microsoft.com/en-us/microsoftteams/platform/graph-api/rsc/resource-specific-consent#rsc-permissions-for-teams)

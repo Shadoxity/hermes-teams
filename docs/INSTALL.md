@@ -98,7 +98,7 @@ Choose and record one file-access model with the tenant administrator:
 
 | File-access model | Configuration and scope |
 | --- | --- |
-| **Tenant-wide files** | Microsoft Graph application **`Sites.ReadWrite.All`** with tenant-admin consent. Allows document/list-item operations across the tenant's site collections, including sites unrelated to installed teams. Installing/uninstalling the Teams app does not narrow/revoke this grant. No per-site grant is required under this model. |
+| **Tenant-wide files** | Microsoft Graph application **`Sites.ReadWrite.All`** with tenant-admin consent. Allows document and list-item operations across the tenant's site collections, including sites unrelated to installed teams. [Setup steps](#configure-tenant-wide-file-access) |
 | **Selected sites** | Application **`Sites.Selected`** with Entra admin consent and a `write` grant on each intended SharePoint site. Grant **`File.Read.Group`** to the app in each intended Teams team for channel-folder discovery. |
 
 For every upload, Microsoft Graph `filesFolder` resolves the storage for the target Teams channel. `File.Read.Group` supplies team-scoped discovery, and the separate SharePoint site grant supplies file writes. See [selected-site setup](#configure-selected-site-access) and [Microsoft's `filesFolder` permissions](https://learn.microsoft.com/en-us/graph/api/channel-get-filesfolder?view=graph-rest-1.0).
@@ -146,6 +146,14 @@ platforms:
 Replace every placeholder. `team_id` is the team's Entra/Microsoft 365 group GUID; `channel_id` is the Graph channel ID. The mapping key is the bot conversation ID without `;messageid=...`. Do not fabricate a GUID from a Teams thread ID. Preserve the full thread suffix on actual message destinations so replies stay in the original thread.
 
 For standalone posts, retain the profile's correct `service_url` if it differs from the default connector region. Only allowed Microsoft Teams connector service URLs are accepted.
+
+### Configure tenant-wide file access
+
+1. Open the profile's Graph application in **Microsoft Entra admin center → App registrations**. Use the application identified by `MSGRAPH_CLIENT_ID` when a complete `MSGRAPH_*` identity is configured. Otherwise use the Teams bot application identified by `TEAMS_CLIENT_ID`.
+2. Go to **API permissions → Add a permission → Microsoft Graph → Application permissions** and add `Sites.ReadWrite.All`. Select **Grant admin consent** for the tenant and confirm that the permission shows as granted. [Microsoft Graph permission reference](https://learn.microsoft.com/en-us/graph/permissions-reference#sitesreadwriteall)
+3. Use a fresh Microsoft Graph app token and test `teams_files` in the intended channel. Confirm that the stored file is in that channel's **Files** folder and that the file card opens it. [Channel folder permissions](https://learn.microsoft.com/en-us/graph/api/channel-get-filesfolder?view=graph-rest-1.0)
+
+This application permission covers folder discovery and file writes across the tenant's SharePoint site collections. It requires no individual SharePoint site grants, upload folder settings, or `File.Read.Group` Teams permission. The bot must still be installed where it posts. If the app also reads Teams messages to find inbound attachments, consent to `ChannelMessage.Read.Group` separately in the intended teams.
 
 ### Configure selected-site access
 
